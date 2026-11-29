@@ -313,19 +313,45 @@ export default function App() {
     setTranscript('')
     try {
       const token = await getTurnstileToken()
-      const res = await fetch('/api/transcribe', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { 'X-Turnstile-Token': token } : {}),
-        },
-        body: JSON.stringify({ url: d.videoUrl }),
-      })
-      const payload = (await res.json().catch(() => ({}))) as { text?: string; error?: string }
-      if (!res.ok || payload.error) throw new Error(payload.error || `转写失败（HTTP ${res.status}）`)
+      let payload: { text?: string; error?: string } = {}
+      // 转写耗时较长（30 秒上下），网络抖动或站点发版瞬间可能中断，自动重试一次
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const ctrl = new AbortController()
+          const timer = setTimeout(() => ctrl.abort(), 150_000)
+          let res: Response
+          try {
+            res = await fetch('/api/transcribe', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(token ? { 'X-Turnstile-Token': token } : {}),
+              },
+              body: JSON.stringify({ url: d.videoUrl }),
+              signal: ctrl.signal,
+            })
+          } finally {
+            clearTimeout(timer)
+          }
+          payload = (await res.json().catch(() => ({}))) as { text?: string; error?: string }
+          if (!res.ok || payload.error) throw new Error(payload.error || `转写失败（HTTP ${res.status}）`)
+          break
+        } catch (e) {
+          // 只对「网络中断 / 超时」重试；服务端已明确返回的错误不重试
+          const transient = e instanceof TypeError || (e as Error)?.name === 'AbortError'
+          if (!transient || attempt === 1) throw e
+          setTranscriptErr('网络中断，正在自动重试…')
+          await new Promise((r) => setTimeout(r, 1200))
+          setTranscriptErr('')
+        }
+      }
       setTranscript(payload.text ?? '')
     } catch (e) {
-      setTranscriptErr(e instanceof Error ? e.message : '转写失败，请稍后重试')
+      const err = e as Error
+      let msg = err?.message || '转写失败，请稍后重试'
+      if (err?.name === 'AbortError') msg = '识别超时（视频较长），请稍后重试'
+      else if (e instanceof TypeError) msg = '网络中断，已自动重试仍未成功，请稍后再试'
+      setTranscriptErr(msg)
     } finally {
       setTranscribing(false)
       if (config.turnstileRequired && window.turnstile && widgetId.current) {
