@@ -30,8 +30,11 @@ export async function handleParse(request: Request, env: Env): Promise<Response>
       videoUrl: parsed.videoUrl,
       videoUrlAlt: parsed.videoUrlAlt,
       audioUrl: parsed.audioUrl,
+      audioIsOriginal: parsed.audioIsOriginal,
       images: parsed.images,
       motionPhotos: parsed.motionPhotos,
+      duration: parsed.duration,
+      videoId: parsed.videoId,
       watermarkStatus: 'removed',
     }
     const result: ParseSuccess = {

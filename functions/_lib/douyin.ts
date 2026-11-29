@@ -34,11 +34,18 @@ interface H5Item {
   create_time?: number
   aweme_type?: number
   author?: { nickname?: string; signature?: string }
-  music?: { play_url?: { url_list?: string[] } }
+  music?: {
+    play_url?: { url_list?: string[] }
+    /** 原声一般命名为「@某某 创作的原声」，可据此判断音轨是否含人声 */
+    title?: string
+    author?: string
+    owner_nickname?: string
+    duration?: number
+  }
   video?: {
     play_addr?: { url_list?: string[] }
     cover?: { url_list?: string[] }
-    bit_rate?: { play_addr?: { url_list?: string[] } }[]
+    bit_rate?: { play_addr?: { url_list?: string[] }; bit_rate?: number; gear_name?: string }[]
     duration?: number
     width?: number
     height?: number
@@ -56,9 +63,14 @@ export interface FreeParseResult {
   videoUrl: string
   videoUrlAlt: string
   audioUrl: string
+  /** music 音轨是否为该作品的原声（含人声），false 表示只是平台曲库 BGM */
+  audioIsOriginal: boolean
   images: string[]
   motionPhotos: { index: number; imageUrl: string; videoUrl: string }[]
+  /** 毫秒；0 表示上游未返回 */
   duration: number
+  /** 作品 ID，前端拿它做转写缓存键 */
+  videoId: string
 }
 
 export class DouyinError extends Error {
@@ -148,10 +160,19 @@ function pickImageUrl(urls?: string[]): string {
 function normalize(item: H5Item): FreeParseResult | null {
   const isImagePost = (Array.isArray(item.images) && item.images.length > 0) || item.aweme_type === 2
   const playUrl = pickUrl(item.video?.play_addr?.url_list)
-  // 备用源：bit_rate 里其他码率
-  const altUrl = pickUrl(item.video?.bit_rate?.find((b) => pickUrl(b.play_addr?.url_list) !== playUrl)?.play_addr?.url_list)
   // playwm -> play 得到无水印流
   const toNoWm = (u: string) => u.replace('/playwm/', '/play/')
+
+  // bit_rate 数组的顺序不保证按清晰度排列，统一按码率数值升序，取最低一档做备用源。
+  // 转写超出单次上限时会退到这一档，码率越低同样 24MB 能容纳的时长越久。
+  const rates = (item.video?.bit_rate ?? [])
+    .map((b) => ({
+      url: pickUrl(b.play_addr?.url_list),
+      bps: typeof b.bit_rate === 'number' && b.bit_rate > 0 ? b.bit_rate : Number.MAX_SAFE_INTEGER,
+    }))
+    .filter((r) => r.url)
+    .sort((a, b) => a.bps - b.bps)
+  const altUrl = rates.find((r) => r.url !== playUrl)?.url ?? rates[0]?.url ?? ''
 
   const images = isImagePost ? (item.images ?? []).map((im) => pickImageUrl(im.url_list)).filter(Boolean) : []
   const motionPhotos = isImagePost
@@ -163,18 +184,29 @@ function normalize(item: H5Item): FreeParseResult | null {
   const videoUrl = isImagePost ? (motionPhotos[0]?.videoUrl ?? '') : toNoWm(playUrl)
   if (!videoUrl && images.length === 0) return null
 
+  // 原声判定：抖音给作者本人上传的音轨统一命名成「@昵称 创作的原声」，
+  // 命中即认为音轨里有人声，可以安全地只转写音频；否则可能是纯 BGM，不能用来转文案。
+  const musicTitle = item.music?.title ?? ''
+  const musicOwner = item.music?.owner_nickname ?? item.music?.author ?? ''
+  const nickname = item.author?.nickname ?? ''
+  const audioIsOriginal =
+    Boolean(item.music?.play_url?.url_list?.length) &&
+    (/的原声\s*$/.test(musicTitle) || Boolean(nickname && musicOwner && musicOwner === nickname))
+
   return {
     type: isImagePost ? 'images' : 'video',
     title: (item.desc ?? '').slice(0, 5000),
-    author: (item.author?.nickname ?? '').slice(0, 80),
+    author: nickname.slice(0, 80),
     description: (item.desc ?? '').slice(0, 5000),
     cover: pickImageUrl(item.video?.cover?.url_list),
     videoUrl,
     videoUrlAlt: altUrl ? toNoWm(altUrl) : '',
     audioUrl: pickUrl(item.music?.play_url?.url_list),
+    audioIsOriginal,
     images,
     motionPhotos,
     duration: item.video?.duration ?? 0,
+    videoId: item.aweme_id ?? '',
   }
 }
 
@@ -265,7 +297,8 @@ export async function parseDouyin(input: string): Promise<FreeParseResult> {
 
     const result = normalize(item)
     if (!result) throw new DouyinError('该作品没有可下载的媒体', 'unsupported_media', 422)
-    return result
+    // 上游偶尔不回 aweme_id，用链接里解析到的 ID 兜底
+    return { ...result, videoId: result.videoId || videoId }
   }
 
   throw new DouyinError('无法获取作品信息，请稍后重试或检查链接', 'context_failed', 502)

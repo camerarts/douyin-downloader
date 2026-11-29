@@ -11,6 +11,8 @@ export interface Env {
   PARSER_PROVIDER?: string
   // Workers AI：语音转文案用
   AI?: AiBinding
+  // KV：转写结果缓存 + 免费额度打标
+  CACHE?: KVNamespace
 }
 
 export interface NormalizedMedia {
@@ -20,10 +22,17 @@ export interface NormalizedMedia {
   description: string
   cover: string
   videoUrl: string
+  /** 最低码率视频源，转写超出单次上限时降级使用 */
   videoUrlAlt: string
   audioUrl: string
+  /** music 音轨是否为作品原声（含人声），false 表示只是曲库 BGM */
+  audioIsOriginal: boolean
   images: string[]
   motionPhotos: { index: number; imageUrl: string; videoUrl: string }[]
+  /** 毫秒 */
+  duration: number
+  /** 抖音作品 ID，用于缓存转写结果（同一作品不重复消耗识别额度） */
+  videoId: string
   watermarkStatus: 'removed' | 'unknown'
 }
 

@@ -17,3 +17,10 @@ ALLOW_UNVERIFIED = "true"
 # 语音转文案：Workers AI（Whisper），免费额度内使用，无需第三方 API Key
 [ai]
 binding = "AI"
+
+# 转写结果缓存 + 免费额度打标：额度按账号每天 10,000 neurons 计，
+# 同一作品重复转写会白烧额度，缓存下来可直接复用；额度用尽时也靠它快速失败。
+[[kv_namespaces]]
+binding = "CACHE"
+id = "f71d424cebdf4c30b6418f7ba07c4569"
+preview_id = "f71d424cebdf4c30b6418f7ba07c4569"

@@ -84,7 +84,10 @@ git push -u origin main
 ### 4. 自定义域名（已配置）
 
 - 自定义域名：https://douyin.mindscopelab.org
-- Pages 生产域名：https://douyin-downloader-git.pages.dev
+- Pages 生产域名：https://douyin-downloader-ce8.pages.dev（`<project>-<hash>.pages.dev`，随项目固定）
+
+> 不要用 `douyin-downloader-git.pages.dev`：本项目是 wrangler 直传部署、没接 Git 集成，
+> `-git` 别名会一直停在上一次 Git 构建的版本上，线上会「看起来部署成功但代码没更新」。
 
 **当前实现方式**：Pages 的自定义域名要求有一条指向 `<project>.pages.dev` 的 CNAME，
 而 wrangler 的 OAuth 令牌只有 `zone:read`、没有 DNS 写权限，无法自动创建该记录。
@@ -92,7 +95,7 @@ git push -u origin main
 由 `edge-proxy/` 下的 Worker 把请求透明转发到 Pages 生产站点。
 
 ```
-douyin.mindscopelab.org  →  Worker: douyin-mindscopelab-edge  →  douyin-downloader-git.pages.dev
+douyin.mindscopelab.org  →  Worker: douyin-mindscopelab-edge  →  douyin-downloader-ce8.pages.dev
 ```
 
 部署 / 更新边缘转发：
@@ -107,9 +110,34 @@ node ../node_modules/wrangler/bin/wrangler.js deploy
 
 | 类型 | 名称 | 内容 | 代理 |
 |------|------|------|------|
-| CNAME | `douyin` | `douyin-downloader-git.pages.dev` | 开启 |
+| CNAME | `douyin` | `douyin-downloader-ce8.pages.dev` | 开启 |
 
 然后在 Pages 项目 → **Custom domains** 添加 `douyin.mindscopelab.org` 即可。
+
+## 视频文案（语音转写）
+
+`/api/transcribe` 用 Workers AI 的 Whisper（`@cf/openai/whisper-large-v3-turbo`）把音轨转成文案，
+再用轻量 LLM 补标点（补标点只借位置，文字一律回填识别原文，避免模型改写）。
+
+几个绕不开的约束和对应做法：
+
+| 约束 | 做法 |
+|------|------|
+| 单次调用 CPU 上限 2s、子请求 50 个 | 前端按字节偏移分段请求（`fromByte`/`nextByte`），每段只抽 8MB 音轨 |
+| 视频体积远大于音频 | 解析 MP4 的 `moov→trak(soun)` 索引，按帧抽 AAC 轨道并封 ADTS，零转码 |
+| 免费额度 = 10,000 neurons/天（约 3.5 小时音频，按账号计） | 结果缓存 + 额度打标，见下 |
+| 直链会过期、播放器要拖进度 | `/api/download` 透传 `Range`/`If-Range`，返回 206 |
+
+额度相关的两点（`functions/_lib/cache.ts`，绑 KV `CACHE`）：
+
+1. **结果缓存**：按「作品 ID + 分段起点」存 7 天。同一视频再转一次直接命中，不消耗额度；
+   命中发生在额度判断之前，所以额度耗尽时已转过的视频仍可看文案。前端另有一层
+   `localStorage` 缓存，打开即有、连请求都不发。
+2. **额度打标**：撞到 4006 后写 `quota:until`（TTL 到 UTC 零点），后续请求 0.3 秒内直接返回
+   「约 N 小时后恢复（MM-DD 08:00）」，不再先抽几百 MB 音轨、等半分钟才报错。
+
+额度按 UTC 零点重置，对应北京时间 08:00。想彻底摆脱 3.5 小时/天的上限，只能升级
+Workers Paid（超出部分约 $0.031/小时音频）。
 
 ## 安全设计
 

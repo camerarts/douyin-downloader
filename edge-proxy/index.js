@@ -6,7 +6,12 @@
  * 而 wrangler 的 OAuth 令牌没有 DNS 写权限；Workers 自定义域名由 Cloudflare
  * 自动创建 DNS 记录并签发证书，是等效且免手动配置的方案。
  */
-const ORIGIN = 'https://douyin-downloader-git.pages.dev'
+/*
+ * 注意：这里必须指「生产别名」而不是 <project>-git.pages.dev。
+ * 本项目是 wrangler 直传部署（没有接 Git 集成），-git 别名会一直停在上一次
+ * Git 构建的版本，导致线上永远差几个版本——踩过一次，别再改回去。
+ */
+const ORIGIN = 'https://douyin-downloader-ce8.pages.dev'
 
 export default {
   async fetch(request) {

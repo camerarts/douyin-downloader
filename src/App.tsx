@@ -9,6 +9,12 @@ interface MediaData {
   videoUrl: string
   videoUrlAlt: string
   audioUrl: string
+  /** music 音轨是否为本作品原声（含人声），false 表示只是曲库 BGM */
+  audioIsOriginal?: boolean
+  /** 视频时长，毫秒 */
+  duration?: number
+  /** 抖音作品 ID：转写缓存按它归档，重复转写不消耗免费额度 */
+  videoId?: string
   images: string[]
   motionPhotos: { index: number }[]
   watermarkStatus: 'removed' | 'unknown'
@@ -21,6 +27,14 @@ interface ParseResult {
 }
 
 type Phase = 'idle' | 'verifying' | 'parsing' | 'success' | 'error'
+
+/** 转写阶段，顺序即展示顺序 */
+const STAGES = [
+  { key: 'probe', label: '解析视频信息' },
+  { key: 'extract', label: '抽取音轨' },
+  { key: 'transcribe', label: '语音识别' },
+  { key: 'punctuate', label: '补全标点' },
+] as const
 
 interface Config {
   turnstileRequired: boolean
@@ -40,6 +54,100 @@ declare global {
 
 function downloadUrl(source: string, filename: string, inline = false) {
   return `/api/download?source=${encodeURIComponent(source)}&filename=${encodeURIComponent(filename)}${inline ? '&inline=1' : ''}`
+}
+
+/* ---------- 转写结果本地缓存 ----------
+ * 免费语音识别额度是按音频时长扣的（全站每天约 3.5 小时），
+ * 同一个视频看第二遍完全没必要再识别一次：结果存在本地，点开秒出。
+ * 服务端（KV）另有一层缓存，用于换设备/换浏览器时兜底。
+ */
+const TX_CACHE_PREFIX = 'dy.tx.v1.'
+const TX_CACHE_TTL = 30 * 24 * 3600_000
+
+function txCacheKey(videoId: string) {
+  return `${TX_CACHE_PREFIX}${videoId}`
+}
+
+function readTxCache(videoId?: string): { text: string; cut: boolean; at: number } | null {
+  if (!videoId) return null
+  try {
+    const raw = localStorage.getItem(txCacheKey(videoId))
+    if (!raw) return null
+    const v = JSON.parse(raw) as { text?: string; cut?: boolean; at?: number }
+    if (!v?.text) return null
+    const at = Number(v.at) || 0
+    if (at && Date.now() - at > TX_CACHE_TTL) {
+      localStorage.removeItem(txCacheKey(videoId))
+      return null
+    }
+    return { text: v.text, cut: v.cut === true, at }
+  } catch {
+    return null
+  }
+}
+
+function writeTxCache(videoId: string | undefined, text: string, cut: boolean) {
+  if (!videoId || !text) return
+  try {
+    localStorage.setItem(txCacheKey(videoId), JSON.stringify({ text, cut, at: Date.now() }))
+  } catch {
+    /* 隐私模式或配额满：忽略，服务端缓存仍然可用 */
+  }
+}
+
+/**
+ * 播放器：主源加载失败时自动切备用清晰度，仍失败则提示改为下载观看。
+ * 大视频的直链有时会因分段请求异常或签名过期而播不动，给一条退路总比黑屏好。
+ */
+function VideoStage({
+  src,
+  altSrc,
+  poster,
+  downloadHref,
+}: {
+  src: string
+  altSrc?: string
+  poster?: string
+  downloadHref?: string
+}) {
+  const [current, setCurrent] = useState(src)
+  const [dead, setDead] = useState(false)
+  const triedAlt = useRef(false)
+
+  const onError = () => {
+    if (!triedAlt.current && altSrc && altSrc !== current) {
+      triedAlt.current = true
+      setCurrent(altSrc)
+      return
+    }
+    setDead(true)
+  }
+
+  return (
+    <>
+      <div className="stage">
+        <video
+          key={current}
+          controls
+          playsInline
+          preload="metadata"
+          poster={poster || undefined}
+          src={current}
+          onError={onError}
+        />
+      </div>
+      {dead && (
+        <p className="stage-fallback">
+          这个视频浏览器无法直接播放（常见于体积过大或直链过期）。
+          {downloadHref ? (
+            <>
+              你可以<a href={downloadHref} download>下载到本地观看</a>。
+            </>
+          ) : null}
+        </p>
+      )}
+    </>
+  )
 }
 
 function Icon({ name, size = 16 }: { name: 'sun' | 'moon' | 'copy' | 'check' | 'arrow' | 'link' | 'play' | 'image' | 'music' | 'zip' | 'close' | 'text'; size?: number }) {
@@ -90,6 +198,15 @@ export default function App() {
   const [transcribing, setTranscribing] = useState(false)
   const [transcript, setTranscript] = useState('')
   const [transcriptErr, setTranscriptErr] = useState('')
+  /** 音频超出单次识别上限被截断，文案只覆盖前半段 */
+  const [transcriptCut, setTranscriptCut] = useState(false)
+  /** 本次文案来自缓存（没调用识别模型），用于展示「重新识别」入口 */
+  const [transcriptCached, setTranscriptCached] = useState(false)
+  /** 转写进度：后端用 NDJSON 流逐步推送当前阶段 */
+  const [progress, setProgress] = useState<{ step: string; pct: number; note?: string; eta?: number }>({
+    step: 'probe',
+    pct: 0,
+  })
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     const attr = document.documentElement.getAttribute('data-theme')
     if (attr === 'light' || attr === 'dark') return attr
@@ -179,6 +296,8 @@ export default function App() {
       setCopied('')
       setTranscript('')
       setTranscriptErr('')
+      setTranscriptCut(false)
+      setTranscriptCached(false)
       setPhase('success')
     } catch (e) {
       setError(e instanceof Error ? e.message : '解析失败')
@@ -305,52 +424,206 @@ export default function App() {
     })
   }
 
-  /** 视频转文案：把作品直链交给后端做语音识别 */
-  const runTranscribe = async () => {
+  /**
+   * 视频转文案：分段请求后端做识别。
+   * 单次函数调用只有 2 秒 CPU 上限，长视频一次扫几百 MB 会被直接掐断，
+   * 所以按文件字节偏移切片，每段只取十来分钟音频，前端循环拼出全文。
+   *
+   * 识别按音频时长扣免费额度，所以先查本地缓存；force=true 时才真的重新识别。
+   */
+  const runTranscribe = async (force = false) => {
     if (!d?.videoUrl || transcribing) return
+
+    if (!force) {
+      const cached = readTxCache(d.videoId)
+      if (cached) {
+        setTranscriptErr('')
+        setTranscript(cached.text)
+        setTranscriptCut(cached.cut)
+        setTranscriptCached(true)
+        setProgress({ step: 'done', pct: 100 })
+        return
+      }
+    }
+
     setTranscribing(true)
     setTranscriptErr('')
     setTranscript('')
+    setTranscriptCut(false)
+    setTranscriptCached(false)
+    setProgress({ step: 'probe', pct: 1, note: '准备中' })
+
+    const MAX_SEGMENTS = 14
+    let acc = ''
+    let from = 0
+    let covered = 0
+    let total = 0
+    let segBytes = 0
+    let cut = false
+    /** 只要有一段真的跑了识别，就不算「全部来自缓存」 */
+    let fresh = false
+
     try {
       const token = await getTurnstileToken()
-      let payload: { text?: string; error?: string } = {}
-      // 转写耗时较长（30 秒上下），网络抖动或站点发版瞬间可能中断，自动重试一次
-      for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-          const ctrl = new AbortController()
-          const timer = setTimeout(() => ctrl.abort(), 150_000)
-          let res: Response
-          try {
-            res = await fetch('/api/transcribe', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                ...(token ? { 'X-Turnstile-Token': token } : {}),
-              },
-              body: JSON.stringify({ url: d.videoUrl }),
-              signal: ctrl.signal,
-            })
-          } finally {
-            clearTimeout(timer)
-          }
-          payload = (await res.json().catch(() => ({}))) as { text?: string; error?: string }
-          if (!res.ok || payload.error) throw new Error(payload.error || `转写失败（HTTP ${res.status}）`)
-          break
-        } catch (e) {
-          // 只对「网络中断 / 超时」重试；服务端已明确返回的错误不重试
-          const transient = e instanceof TypeError || (e as Error)?.name === 'AbortError'
-          if (!transient || attempt === 1) throw e
-          setTranscriptErr('网络中断，正在自动重试…')
-          await new Promise((r) => setTimeout(r, 1200))
-          setTranscriptErr('')
+
+      for (let seg = 1; seg <= MAX_SEGMENTS; seg++) {
+        // 段内百分比折算成「整段视频」的百分比：进度条只跟已覆盖的字节走，始终单调
+        const base = total > 0 ? (covered / total) * 100 : 2
+        const span = Math.min(100 - base, total > 0 && segBytes > 0 ? (segBytes / total) * 100 : 45)
+        const label = seg > 1 ? `第 ${seg} 段 · ` : ''
+
+        const ctrl = new AbortController()
+        let idle: ReturnType<typeof setTimeout> | undefined
+        const armIdle = () => {
+          if (idle) clearTimeout(idle)
+          idle = setTimeout(() => ctrl.abort(), 180_000)
         }
+        const paint = (step: string, local: number, note?: string, eta?: number) => {
+          const pct = Math.max(1, Math.min(99, Math.round(base + (local / 100) * span)))
+          setProgress({ step, pct, note: label + (note ?? ''), eta })
+        }
+
+        let text = ''
+        let nextByte = from
+        let hasMore = false
+        let cutSeg = false
+        let streamErr = ''
+        /** 本段是否直接命中服务端缓存（没有真正跑识别） */
+        let segCached = false
+        try {
+          let res: Response | null = null
+          for (let attempt = 0; attempt < 2; attempt++) {
+            armIdle()
+            try {
+              res = await fetch('/api/transcribe', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(token ? { 'X-Turnstile-Token': token } : {}),
+                },
+                // 后端按「抽音轨 → 整文件 → 最低清晰度 → 原声音轨」降级，这里把备选源一并带上
+                body: JSON.stringify({
+                  url: d.videoUrl,
+                  altUrl: d.videoUrlAlt,
+                  audioUrl: d.audioUrl,
+                  audioIsOriginal: d.audioIsOriginal === true,
+                  duration: d.duration ?? 0,
+                  fromByte: from,
+                  videoId: d.videoId,
+                }),
+                signal: ctrl.signal,
+              })
+              break
+            } catch (e) {
+              // 只对「连不上」重试一次；已经开始收流就不再重来
+              if (!(e instanceof TypeError) || attempt === 1) throw e
+              await new Promise((r) => setTimeout(r, 1000))
+            }
+          }
+          if (!res) throw new Error('转写失败，请稍后重试')
+          if (!res.ok) {
+            const bad = (await res.json().catch(() => ({}))) as { error?: string }
+            throw new Error(bad.error || `转写失败（HTTP ${res.status}）`)
+          }
+          if (!res.body) throw new Error('当前浏览器不支持流式响应，请升级浏览器')
+
+          const reader = res.body.getReader()
+          const decoder = new TextDecoder()
+          let buf = ''
+
+          const handleLine = (line: string) => {
+            const trimmed = line.trim()
+            if (!trimmed) return
+            let evt: {
+              step?: string
+              pct?: number
+              eta?: number
+              note?: string
+              done?: boolean
+              error?: string
+              text?: string
+              truncated?: boolean
+              nextByte?: number
+              totalBytes?: number
+              hasMore?: boolean
+              cached?: boolean
+            }
+            try {
+              evt = JSON.parse(trimmed)
+            } catch {
+              return
+            }
+            if (evt.totalBytes && evt.totalBytes > 0) total = evt.totalBytes
+            if (evt.done) {
+              text = evt.text ?? ''
+              cutSeg = evt.truncated === true
+              segCached = evt.cached === true
+              if (typeof evt.nextByte === 'number' && evt.nextByte > nextByte) nextByte = evt.nextByte
+              hasMore = evt.hasMore === true
+              return
+            }
+            if (evt.error) {
+              streamErr = evt.error
+              return
+            }
+            if (evt.step) paint(evt.step, evt.pct ?? 0, evt.note, evt.eta)
+          }
+
+          for (;;) {
+            armIdle()
+            const { done, value } = await reader.read()
+            if (done) break
+            buf += decoder.decode(value, { stream: true })
+            // SSE：事件之间用空行分隔，每行以 "data: " 开头
+            let sep = buf.indexOf('\n\n')
+            while (sep >= 0) {
+              for (const line of buf.slice(0, sep).split('\n')) {
+                if (line.startsWith('data:')) handleLine(line.slice(5))
+              }
+              buf = buf.slice(sep + 2)
+              sep = buf.indexOf('\n\n')
+            }
+          }
+          if (buf.trim()) {
+            for (const line of buf.split('\n')) {
+              if (line.startsWith('data:')) handleLine(line.slice(5))
+            }
+          }
+        } finally {
+          if (idle) clearTimeout(idle)
+        }
+
+        if (streamErr) throw new Error(streamErr)
+
+        if (!segCached) fresh = true
+        if (text) {
+          acc += text
+          setTranscript(acc)
+        }
+        if (cutSeg) cut = true
+
+        const advanced = nextByte - from
+        if (advanced > 0) {
+          if (segBytes === 0) segBytes = advanced
+          covered = Math.max(covered, nextByte)
+          from = nextByte
+        }
+        // 没推进或已到文件尾就收工，避免原地打转
+        if (!hasMore || advanced <= 0) break
+        if (seg >= MAX_SEGMENTS) cut = true
       }
-      setTranscript(payload.text ?? '')
+
+      if (!acc) throw new Error('没有识别到语音内容（可能是纯音乐或无人声视频）')
+      setProgress({ step: 'done', pct: 100 })
+      setTranscriptCut(cut)
+      // 缓存下来：同一作品再点开就不用再烧额度
+      writeTxCache(d.videoId, acc, cut)
+      setTranscriptCached(!fresh)
     } catch (e) {
       const err = e as Error
       let msg = err?.message || '转写失败，请稍后重试'
-      if (err?.name === 'AbortError') msg = '识别超时（视频较长），请稍后重试'
-      else if (e instanceof TypeError) msg = '网络中断，已自动重试仍未成功，请稍后再试'
+      if (err?.name === 'AbortError') msg = '等待超时，请稍后重试或换更短的视频'
+      else if (e instanceof TypeError) msg = '网络中断，请稍后再试'
       setTranscriptErr(msg)
     } finally {
       setTranscribing(false)
@@ -470,9 +743,12 @@ export default function App() {
                 </div>
 
                 {d.type === 'video' && d.videoUrl && (
-                  <div className="stage">
-                    <video controls playsInline preload="metadata" poster={d.cover || undefined} src={downloadUrl(d.videoUrl, d.title || 'douyin-video', true)} />
-                  </div>
+                  <VideoStage
+                    src={downloadUrl(d.videoUrl, d.title || 'douyin-video', true)}
+                    altSrc={d.videoUrlAlt ? downloadUrl(d.videoUrlAlt, d.title || 'douyin-video', true) : undefined}
+                    poster={d.cover}
+                    downloadHref={downloadUrl(d.videoUrl, d.title || 'douyin-video')}
+                  />
                 )}
 
                 <div className="downloads">
@@ -489,12 +765,16 @@ export default function App() {
                   )}
                   {d.cover && <a className="btn" href={downloadUrl(d.cover, `${d.title || 'cover'}_封面`)} download><Icon name="image" size={14} /> 封面</a>}
                   {d.type === 'video' && d.videoUrl && (
-                    <button type="button" className="btn" onClick={() => void runTranscribe()} disabled={transcribing}>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => void runTranscribe(Boolean(transcript))}
+                      disabled={transcribing}
+                    >
                       <Icon name="text" size={14} />
                       {transcribing ? '提取中…' : transcript ? '重新提取文案' : '提取文案'}
                     </button>
-                  )}
-                </div>
+                  )}                </div>
 
                 {d.type === 'video' && (transcribing || transcript || transcriptErr) && (
                   <div className="transcript">
@@ -512,9 +792,36 @@ export default function App() {
                       )}
                     </div>
                     {transcribing && (
-                      <div className="transcript-loading"><span className="spin-dot" />正在识别语音并补全标点，长视频可能需要 20–40 秒…</div>
+                      <div className="tprog">
+                        <div className="tprog-bar">
+                          <span className="tprog-fill" style={{ width: `${Math.min(100, Math.max(3, progress.pct))}%` }} />
+                        </div>
+                        <ul className="tprog-list">
+                          {STAGES.map((s, i) => {
+                            const cur = Math.max(0, STAGES.findIndex((x) => x.key === progress.step))
+                            const state = i < cur ? 'done' : i === cur ? 'active' : 'todo'
+                            return (
+                              <li key={s.key} className={`tprog-step is-${state}`}>
+                                <span className="tprog-mark">
+                                  {state === 'done' ? <Icon name="check" size={10} /> : state === 'active' ? <span className="tprog-pulse" /> : null}
+                                </span>
+                                <span className="tprog-label">{s.label}</span>
+                                {state === 'active' && (progress.note || progress.step === 'transcribe') && (
+                                  <span className="tprog-meta">
+                                    {progress.step === 'transcribe' ? `${Math.round(progress.pct)}%` : progress.note}
+                                  </span>
+                                )}
+                              </li>
+                            )
+                          })}
+                        </ul>
+                      </div>
                     )}
                     {transcriptErr && <div className="alert" role="alert">{transcriptErr}</div>}
+                    {transcriptCached && (
+                      <div className="transcript-note">以上为上次的识别结果，直接复用未消耗识别额度 · 如需最新内容请点「重新提取文案」</div>
+                    )}
+                    {transcriptCut && <div className="transcript-note">视频较长，超出单次识别上限，以上文案可能不完整</div>}
                     {transcript && <div className="transcript-body"><p>{transcript}</p></div>}
                   </div>
                 )}
