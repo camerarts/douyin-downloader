@@ -393,8 +393,11 @@ textarea:focus {
 }
 .btn:hover { border-color: transparent; background: color-mix(in srgb, var(--ink) 11%, var(--surface)); filter: none; }
 .btn:active:not(:disabled) { transform: scale(.95); transition-duration: .08s; }
+/* 覆盖层里的 .btn 背景会盖掉 .btn-main，必须显式还原强调色底与白字 */
 .btn-main, .btn-main:hover {
+  background: var(--accent);
   border-color: transparent;
+  color: var(--accent-ink);
   box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 .btn-main:hover { filter: brightness(1.06); }
