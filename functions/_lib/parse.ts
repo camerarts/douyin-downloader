@@ -1,23 +1,7 @@
 import type { Env, NormalizedMedia, ParseSuccess } from './types'
 import { json } from './lib'
 import { DouyinError, parseDouyin } from './douyin'
-
-const TURNSTILE_VERIFY = 'https://challenges.cloudflare.com/turnstile/v0/siteverify'
-
-async function verifyTurnstile(token: string, secret: string, ip: string): Promise<boolean> {
-  try {
-    const res = await fetch(TURNSTILE_VERIFY, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ secret, response: token, remoteip: ip }),
-      signal: AbortSignal.timeout(10_000),
-    })
-    const data = (await res.json()) as { success?: boolean }
-    return data.success === true
-  } catch {
-    return false
-  }
-}
+import { requireVerified } from './guard'
 
 export async function handleParse(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405)
@@ -32,16 +16,8 @@ export async function handleParse(request: Request, env: Env): Promise<Response>
   if (!input) return json({ error: '请输入抖音分享链接', error_kind: 'invalid_input' }, 400)
 
   // 生产环境：配置了 Turnstile secret 则强制校验；本地开发可用 ALLOW_UNVERIFIED=true 放行
-  const secret = env.TURNSTILE_SECRET_KEY
-  if (secret) {
-    const token = request.headers.get('X-Turnstile-Token') ?? ''
-    const ip = request.headers.get('CF-Connecting-IP') ?? ''
-    if (!token || !(await verifyTurnstile(token, secret, ip))) {
-      return json({ error: '安全验证未通过，请刷新后重试', error_kind: 'verification_failed' }, 403)
-    }
-  } else if (env.ALLOW_UNVERIFIED !== 'true') {
-    return json({ error: '服务尚未配置安全验证密钥', error_kind: 'server_misconfigured' }, 503)
-  }
+  const denied = await requireVerified(request, env)
+  if (denied) return denied
 
   try {
     const parsed = await parseDouyin(input)

@@ -42,7 +42,7 @@ function downloadUrl(source: string, filename: string, inline = false) {
   return `/api/download?source=${encodeURIComponent(source)}&filename=${encodeURIComponent(filename)}${inline ? '&inline=1' : ''}`
 }
 
-function Icon({ name, size = 16 }: { name: 'sun' | 'moon' | 'copy' | 'check' | 'arrow' | 'link' | 'play' | 'image' | 'music' | 'zip' | 'close'; size?: number }) {
+function Icon({ name, size = 16 }: { name: 'sun' | 'moon' | 'copy' | 'check' | 'arrow' | 'link' | 'play' | 'image' | 'music' | 'zip' | 'close' | 'text'; size?: number }) {
   const common = { width: size, height: size, viewBox: '0 0 20 20', 'aria-hidden': true } as const
   switch (name) {
     case 'sun':
@@ -67,6 +67,8 @@ function Icon({ name, size = 16 }: { name: 'sun' | 'moon' | 'copy' | 'check' | '
       return <svg {...common}><path d="M10 2.5v11m0 0l-3.5-3.5M10 13.5l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /><path d="M3.5 14.5v2A1.5 1.5 0 0 0 5 18h10a1.5 1.5 0 0 0 1.5-1.5v-2" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" /></svg>
     case 'close':
       return <svg {...common}><path d="M5 5l10 10M15 5L5 15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
+    case 'text':
+      return <svg {...common}><path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h8" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" /></svg>
   }
 }
 
@@ -84,6 +86,10 @@ export default function App() {
   const [zoom, setZoom] = useState<number | null>(null)
   /** 正在保存的图片下标集合：给「保存」按钮即时反馈并防重复点击 */
   const [saving, setSaving] = useState<Record<number, boolean>>({})
+  /** 视频语音转文案 */
+  const [transcribing, setTranscribing] = useState(false)
+  const [transcript, setTranscript] = useState('')
+  const [transcriptErr, setTranscriptErr] = useState('')
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     const attr = document.documentElement.getAttribute('data-theme')
     if (attr === 'light' || attr === 'dark') return attr
@@ -92,6 +98,8 @@ export default function App() {
   const turnstileRef = useRef<HTMLDivElement>(null)
   const widgetId = useRef<string | undefined>(undefined)
   const pendingToken = useRef('')
+  /** 转写等非解析请求复用同一个 Turnstile 组件时的回调等待者 */
+  const tokenWaiter = useRef<((token: string) => void) | null>(null)
 
   useEffect(() => {
     fetch('/api/config')
@@ -112,6 +120,13 @@ export default function App() {
         size: 'flexible',
         callback: (token: string) => {
           pendingToken.current = token
+          // 转写等其它请求正在等待 token 时，优先交给它
+          if (tokenWaiter.current) {
+            const waiter = tokenWaiter.current
+            tokenWaiter.current = null
+            waiter(token)
+            return
+          }
           void submit(token)
         },
         'error-callback': () => {
@@ -162,6 +177,8 @@ export default function App() {
       setResult(payload as ParseResult)
       setBroken({})
       setCopied('')
+      setTranscript('')
+      setTranscriptErr('')
       setPhase('success')
     } catch (e) {
       setError(e instanceof Error ? e.message : '解析失败')
@@ -277,6 +294,47 @@ export default function App() {
   const busyLabel = busy ? (phase === 'verifying' ? '验证中…' : '解析中…') : '开始解析'
   const canClear = input.length > 0 && !busy
 
+  /** 取 Turnstile token；未启用验证时返回空串 */
+  const getTurnstileToken = async (): Promise<string> => {
+    if (!config.turnstileRequired) return ''
+    if (pendingToken.current) return pendingToken.current
+    return await new Promise<string>((resolve) => {
+      tokenWaiter.current = resolve
+      if (window.turnstile && widgetId.current) window.turnstile.execute(widgetId.current)
+      else resolve('')
+    })
+  }
+
+  /** 视频转文案：把作品直链交给后端做语音识别 */
+  const runTranscribe = async () => {
+    if (!d?.videoUrl || transcribing) return
+    setTranscribing(true)
+    setTranscriptErr('')
+    setTranscript('')
+    try {
+      const token = await getTurnstileToken()
+      const res = await fetch('/api/transcribe', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'X-Turnstile-Token': token } : {}),
+        },
+        body: JSON.stringify({ url: d.videoUrl }),
+      })
+      const payload = (await res.json().catch(() => ({}))) as { text?: string; error?: string }
+      if (!res.ok || payload.error) throw new Error(payload.error || `转写失败（HTTP ${res.status}）`)
+      setTranscript(payload.text ?? '')
+    } catch (e) {
+      setTranscriptErr(e instanceof Error ? e.message : '转写失败，请稍后重试')
+    } finally {
+      setTranscribing(false)
+      if (config.turnstileRequired && window.turnstile && widgetId.current) {
+        window.turnstile.reset(widgetId.current)
+        pendingToken.current = ''
+      }
+    }
+  }
+
   const clearInput = () => {
     setInput('')
     setError('')
@@ -349,11 +407,6 @@ export default function App() {
               <p className="eyebrow">FREE · NO WATERMARK · NO LOGIN</p>
               <h1 id="hero-h">把喜欢的作品，<br />干干净净地留下来。</h1>
               <p className="lead">粘贴抖音分享链接或整段文案，解析无水印视频、图集与原声。不登录、不装 App、不花钱。</p>
-              <dl className="facts">
-                <div><dt>解析费用</dt><dd>¥0</dd></div>
-                <div><dt>水印处理</dt><dd>已去除</dd></div>
-                <div><dt>第三方 Key</dt><dd>不需要</dd></div>
-              </dl>
             </section>
 
             <section className="install" aria-labelledby="input-h">
@@ -409,7 +462,36 @@ export default function App() {
                     </a>
                   )}
                   {d.cover && <a className="btn" href={downloadUrl(d.cover, `${d.title || 'cover'}_封面`)} download><Icon name="image" size={14} /> 封面</a>}
+                  {d.type === 'video' && d.videoUrl && (
+                    <button type="button" className="btn" onClick={() => void runTranscribe()} disabled={transcribing}>
+                      <Icon name="text" size={14} />
+                      {transcribing ? '提取中…' : transcript ? '重新提取文案' : '提取文案'}
+                    </button>
+                  )}
                 </div>
+
+                {d.type === 'video' && (transcribing || transcript || transcriptErr) && (
+                  <div className="transcript">
+                    <div className="transcript-head">
+                      <h3 className="transcript-h"><Icon name="text" size={15} /> 视频文案 · AI 转写</h3>
+                      {transcript && (
+                        <button
+                          type="button"
+                          className={`btn btn-s ${copied === 'transcript' ? 'is-done' : ''}`}
+                          onClick={() => void copy(transcript, 'transcript')}
+                        >
+                          <Icon name={copied === 'transcript' ? 'check' : 'copy'} size={14} />
+                          {copied === 'transcript' ? '已复制' : '复制文案'}
+                        </button>
+                      )}
+                    </div>
+                    {transcribing && (
+                      <div className="transcript-loading"><span className="spin-dot" />正在识别语音，长视频可能需要 10–30 秒…</div>
+                    )}
+                    {transcriptErr && <div className="alert" role="alert">{transcriptErr}</div>}
+                    {transcript && <div className="transcript-body"><p>{transcript}</p></div>}
+                  </div>
+                )}
 
                 {d.images.length > 0 && (
                   <div className="gallery">

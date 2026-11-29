@@ -8,9 +8,12 @@ compatibility_flags = []
 [vars]
 # 解析核心：自建匿名 H5 解析（完全免费，无需 API Key）
 PARSER_PROVIDER = "self-hosted-h5"
-
 # 未配置 TURNSTILE_SECRET_KEY 时是否放行解析请求。
 # 当前为 true：免费方案开箱即用，无需申请 Turnstile。
 # 公网若担心被刷，请在 Cloudflare Dashboard 建 Turnstile widget，
 # 配好 TURNSTILE_SECRET_KEY / TURNSTILE_SITE_KEY 后改回 false。
 ALLOW_UNVERIFIED = "true"
+
+# 语音转文案：Workers AI（Whisper），免费额度内使用，无需第三方 API Key
+[ai]
+binding = "AI"

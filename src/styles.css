@@ -182,6 +182,23 @@ textarea:focus { outline: none; border-color: var(--ink); box-shadow: 0 0 0 3px 
 .tile-save.is-fail { background: var(--accent); }
 .expiry { margin-top: 16px; font-size: 11.5px; color: var(--muted); }
 
+/* ---------- 视频文案（AI 转写） ---------- */
+.transcript { margin-top: 22px; padding-top: 20px; border-top: 1px solid var(--line); }
+.transcript-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.transcript-h { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 700; }
+.transcript-body {
+  padding: 14px 16px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+  max-height: 420px; overflow-y: auto;
+}
+.transcript-body p { font-size: 14.5px; line-height: 1.88; white-space: pre-wrap; word-break: break-word; }
+.transcript-loading { display: flex; align-items: center; gap: 9px; font-size: 13.5px; color: var(--muted); }
+.spin-dot {
+  width: 13px; height: 13px; flex: none; border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--muted) 35%, transparent); border-top-color: var(--accent);
+  animation: spin-dot .8s linear infinite;
+}
+@keyframes spin-dot { to { transform: rotate(360deg); } }
+
 /* ---------- caption panel (right third) ---------- */
 .copy-panel { padding: 22px 24px 24px; }
 .copy-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -297,4 +314,158 @@ textarea:focus { outline: none; border-color: var(--ink); box-shadow: 0 0 0 3px 
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; }
+}
+
+/* ==========================================================
+   iOS 风格层：毛玻璃顶栏、大圆角卡片、胶囊按钮、回弹按压、
+   分层入场动效。仅覆盖样式，不改动 DOM 与交互逻辑。
+   ========================================================== */
+:root {
+  --ios-ease: cubic-bezier(.2, .8, .2, 1);
+  --ios-spring: cubic-bezier(.34, 1.56, .64, 1);
+  --ios-radius-l: 20px;
+  --ios-radius-m: 14px;
+  --ios-radius-s: 10px;
+  --ios-shadow: 0 1px 0 rgba(255, 255, 255, .5) inset, 0 10px 30px rgba(0, 0, 0, .06);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --ios-shadow: 0 1px 0 rgba(255, 255, 255, .05) inset, 0 12px 32px rgba(0, 0, 0, .35);
+  }
+}
+:root[data-theme="dark"] {
+  --ios-shadow: 0 1px 0 rgba(255, 255, 255, .05) inset, 0 12px 32px rgba(0, 0, 0, .35);
+}
+
+body { -webkit-tap-highlight-color: transparent; -webkit-font-smoothing: antialiased; }
+
+/* 顶栏：半透明毛玻璃 + 安全区，滚动时透出内容 */
+.top {
+  background: color-mix(in srgb, var(--bg) 72%, transparent);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+  border-bottom-color: color-mix(in srgb, var(--line) 60%, transparent);
+  padding-top: env(safe-area-inset-top);
+  height: calc(var(--top-h) + env(safe-area-inset-top));
+}
+.logo-mark { border-radius: 9px; box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 35%, transparent); }
+.icon-b { border-radius: 999px; }
+.icon-b:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); border-color: transparent; }
+.icon-b:active { transform: scale(.88); transition: transform .12s var(--ios-spring); }
+.status { padding: 4px 10px; border-radius: 999px; background: color-mix(in srgb, var(--ink) 5%, transparent); }
+
+/* 标题：更紧凑的 iOS Large Title 字距 */
+.hero h1 { letter-spacing: -.04em; font-weight: 700; }
+.lead { color: var(--muted); line-height: 1.6; }
+.facts dd { font-variant-numeric: tabular-nums; }
+
+/* 卡片：大圆角 + 柔和分层阴影 */
+.install, .media, .copy-panel {
+  border-radius: var(--ios-radius-l);
+  border-color: color-mix(in srgb, var(--line) 80%, transparent);
+  box-shadow: var(--ios-shadow);
+}
+.media, .install { animation: ios-rise .46s var(--ios-ease) both; }
+.copy-panel { animation: ios-rise .46s .06s var(--ios-ease) both; }
+@keyframes ios-rise {
+  from { opacity: 0; transform: translateY(14px) scale(.99); }
+  to { opacity: 1; transform: none; }
+}
+
+/* 输入框：圆角 + iOS 式聚焦光晕 */
+textarea {
+  border-radius: var(--ios-radius-m);
+  border-color: color-mix(in srgb, var(--line-strong) 70%, transparent);
+  font-size: 15px;
+}
+textarea:focus {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line-strong));
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+/* 按钮：默认胶囊，按压回弹（spring） */
+.btn {
+  border-radius: 999px;
+  border-color: transparent;
+  background: color-mix(in srgb, var(--ink) 7%, var(--surface));
+  transition: transform .16s var(--ios-ease), background .18s, filter .15s, opacity .2s;
+  -webkit-user-select: none; user-select: none;
+}
+.btn:hover { border-color: transparent; background: color-mix(in srgb, var(--ink) 11%, var(--surface)); filter: none; }
+.btn:active:not(:disabled) { transform: scale(.95); transition-duration: .08s; }
+.btn-main, .btn-main:hover {
+  border-color: transparent;
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.btn-main:hover { filter: brightness(1.06); }
+.btn-main:active:not(:disabled) { box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 25%, transparent); }
+.btn-parse { min-width: 120px; }
+.btn.is-done, .btn-main.is-done { transform: none; }
+.btn:disabled { transform: none; }
+
+/* 结果区：视频与封面的圆角卡片 */
+.stage { border-radius: var(--ios-radius-m); box-shadow: var(--ios-shadow); }
+.stage video { border-radius: var(--ios-radius-m); }
+.pill { border-radius: 999px; background: color-mix(in srgb, var(--ink) 5%, transparent); border-color: transparent; }
+.pack-bar { border-radius: 999px; }
+
+/* 图集网格：圆角缩略图，点按有轻微压感 */
+.tile { border-radius: var(--ios-radius-m); border-color: color-mix(in srgb, var(--line) 80%, transparent); transition: transform .2s var(--ios-ease); }
+.tile:active { transform: scale(.97); }
+.tile img { transition: transform .35s var(--ios-ease), filter .2s; }
+.tile:hover img { transform: scale(1.03); }
+.tile-save {
+  right: 8px; bottom: 8px; border-radius: 999px; padding: 5px 11px;
+  background: rgba(20, 20, 22, .55);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  transition: background .18s, transform .16s var(--ios-ease), opacity .2s;
+}
+.tile-save:hover { background: rgba(20, 20, 22, .78); }
+.tile-save:active:not(:disabled) { transform: scale(.92); }
+.tile-save.is-done { background: rgba(46, 125, 82, .92); }
+.tile-save.is-fail { background: color-mix(in srgb, var(--accent) 92%, #000); }
+
+/* 文案面板：分组列表式的 iOS 设置行 */
+.caption-box { border-radius: var(--ios-radius-m); border-color: transparent; background: color-mix(in srgb, var(--ink) 4%, var(--bg)); }
+.copy-meta { border-top: none; }
+.copy-meta > div { border-bottom: none; padding: 10px 0; }
+.copy-meta > div + div { border-top: 1px solid var(--line); }
+.avatar { box-shadow: 0 0 0 3px var(--surface), 0 0 0 4px color-mix(in srgb, var(--accent) 25%, transparent); }
+.empty-mark { border-radius: 16px; border-color: transparent; background: color-mix(in srgb, var(--ink) 5%, transparent); }
+.empty-lines span { border-radius: 999px; }
+
+/* 提示文字：iOS 下方的 Footnote 风格 */
+.alert { border-radius: var(--ios-radius-m); }
+.expiry, .copy-foot { font-size: 12px; }
+
+/* 灯箱：毛玻璃底 + 弹出回弹 */
+.lightbox {
+  background: rgba(10, 10, 12, .6);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+}
+.lightbox-inner img { border-radius: var(--ios-radius-m); }
+.lightbox-save, .lightbox-x { border-radius: 999px; }
+.lightbox-x:active, .lightbox-save:active:not(:disabled) { transform: scale(.92); }
+.lightbox-inner { animation: lb-spring .34s var(--ios-spring) both; }
+@keyframes lb-spring {
+  from { transform: scale(.9); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+
+/* 底部：安全区 */
+.foot { padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
+
+/* 移动端：更大的点击面积，卡片更贴近边缘 */
+@media (max-width: 640px) {
+  .install, .media, .copy-panel { border-radius: 18px; }
+  .btn { min-height: 44px; }
+  .btn-parse { min-width: 0; flex: 1 1 100%; order: 2; }
+  .input-hint { order: 3; }
+  .tile-save { padding: 6px 12px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .media, .install, .copy-panel, .lightbox, .lightbox-inner { animation: none !important; }
+  .tile img, .tile, .btn, .icon-b { transform: none !important; }
 }
