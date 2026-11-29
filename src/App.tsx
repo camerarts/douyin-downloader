@@ -512,7 +512,7 @@ export default function App() {
                       )}
                     </div>
                     {transcribing && (
-                      <div className="transcript-loading"><span className="spin-dot" />正在识别语音，长视频可能需要 10–30 秒…</div>
+                      <div className="transcript-loading"><span className="spin-dot" />正在识别语音并补全标点，长视频可能需要 20–40 秒…</div>
                     )}
                     {transcriptErr && <div className="alert" role="alert">{transcriptErr}</div>}
                     {transcript && <div className="transcript-body"><p>{transcript}</p></div>}
